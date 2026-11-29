@@ -1,0 +1,135 @@
+"""
+Automated WP2 Data Quality & WP3 Anti-Leakage Point-in-Time Test Suite.
+
+Four verification gates:
+  1. Population & WP1/WP2 target counts (96,470 labelled + 2,971 quarantined = 99,441).
+  2. WP2 Silver quality rules (valid weights, non-null categories/coordinates, finite features).
+  3. Strict checkout feature boundary (0 forbidden post-checkout columns in X).
+  4. Brute-force PIT oracle on 50 random orders proving vectorized rolling stats & backlog
+     strictly respect delivered_ts < purchase_ts with zero future leakage.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from olist_wp3.config import (
+    ALL_CHECKOUT_FEATURES,
+    CHECKOUT_CATEGORICAL_FEATURES,
+    CHECKOUT_NUMERIC_FEATURES,
+    GOLD_PATH,
+    OUT_DIR,
+    POST_CHECKOUT_FORBIDDEN_COLUMNS,
+    UNLABELLED_PATH,
+)
+
+AUDIT_PATH = OUT_DIR / "phase1_gold_audit.json"
+
+
+@pytest.fixture(scope="module")
+def gold_df() -> pd.DataFrame:
+    assert GOLD_PATH.exists(), "Run scripts/01_build_gold_pit_dataset.py before pytest."
+    return pd.read_parquet(GOLD_PATH)
+
+
+@pytest.fixture(scope="module")
+def unlabelled_df() -> pd.DataFrame:
+    assert UNLABELLED_PATH.exists(), "Run scripts/01_build_gold_pit_dataset.py before pytest."
+    return pd.read_parquet(UNLABELLED_PATH)
+
+
+@pytest.fixture(scope="module")
+def audit() -> dict:
+    return json.loads(AUDIT_PATH.read_text(encoding="utf-8"))
+
+
+def test_population_and_wp1_wp2_targets(gold_df: pd.DataFrame, unlabelled_df: pd.DataFrame, audit: dict) -> None:
+    """Population counts and targets reconcile with WP1/WP2 baselines."""
+    assert len(gold_df) == 96_470
+    assert len(unlabelled_df) == 2_971
+    assert len(gold_df) + len(unlabelled_df) == 99_441
+    assert gold_df["order_id"].is_unique and gold_df["order_id"].notna().all()
+
+    assert int(gold_df["is_late"].sum()) == 6_534
+    assert int(gold_df["is_late_ts"].sum()) == 7_826
+    assert int(gold_df["is_refund_eligible"].sum()) == 4_664
+    assert abs(float(gold_df["refund_amount_brl"].sum()) - 120_869.13) < 5.0
+    assert abs(audit["avg_refund_brl"] - 25.92) < 0.05
+
+    assert ((gold_df["days_late"] > 0).astype(int) == gold_df["is_late"]).all()
+    assert ((gold_df["days_late"] > 3).astype(int) == gold_df["is_refund_eligible"]).all()
+
+
+def test_wp2_silver_quality_gates(gold_df: pd.DataFrame) -> None:
+    """WP2 physical, spatial, and completeness gates hold across all 76 features."""
+    assert (gold_df["total_weight_g"] > 0).all()
+    assert (gold_df["freight_value_brl"] >= 0).all()
+    assert (gold_df["n_items"] >= 1).all() and (gold_df["n_sellers"] >= 1).all()
+    assert (gold_df["haversine_km"] >= 0).all() and (gold_df["promised_days"] >= 1).all()
+
+    for col in CHECKOUT_NUMERIC_FEATURES:
+        assert gold_df[col].notna().all(), f"NaN in numeric feature: {col}"
+        assert np.isfinite(gold_df[col].to_numpy()).all(), f"Non-finite value in {col}"
+    for col in CHECKOUT_CATEGORICAL_FEATURES:
+        assert gold_df[col].notna().all(), f"NaN in categorical feature: {col}"
+
+
+def test_strict_checkout_feature_boundary() -> None:
+    """Zero post-checkout or target columns appear in the checkout feature list."""
+    selected = set(ALL_CHECKOUT_FEATURES)
+    assert selected.isdisjoint(POST_CHECKOUT_FORBIDDEN_COLUMNS)
+    assert {"max_shipping_limit_date", "shipping_limit_date", "order_approved_at"}.isdisjoint(selected)
+
+
+def test_pit_rolling_features_match_bruteforce_oracle(
+    gold_df: pd.DataFrame, unlabelled_df: pd.DataFrame
+) -> None:
+    """Brute-force oracle on 50 sampled orders proving exact PIT equivalence and zero leakage."""
+    rng = np.random.default_rng(42)
+    sample_indices = rng.choice(len(gold_df), size=50, replace=False)
+
+    silver_all = pd.concat([gold_df, unlabelled_df], ignore_index=True)
+    backlog_src = silver_all[silver_all["lead_seller_id"].notna() & (silver_all["order_status"] != "unavailable")]
+
+    for idx in sample_indices:
+        row = gold_df.iloc[idx]
+        t, seller, corridor = row["order_purchase_timestamp"], row["lead_seller_id"], row["corridor_sk"]
+
+        # 1. Seller 90d strictly closed outcomes (delivered_ts < t)
+        s_hist = gold_df[
+            (gold_df["lead_seller_id"] == seller)
+            & (gold_df["order_delivered_customer_date"] < t)
+            & (gold_df["order_delivered_customer_date"] >= t - pd.Timedelta(days=90))
+        ]
+        assert int(row["seller_n_90d"]) == len(s_hist)
+        assert row["order_id"] not in set(s_hist["order_id"])
+        if len(s_hist) > 0:
+            assert np.isclose(row["seller_late_rate_90d_raw"], s_hist["is_late"].mean(), rtol=1e-9)
+
+        # 2. Corridor 90d strictly closed outcomes
+        c_hist = gold_df[
+            (gold_df["corridor_sk"] == corridor)
+            & (gold_df["order_delivered_customer_date"] < t)
+            & (gold_df["order_delivered_customer_date"] >= t - pd.Timedelta(days=90))
+        ]
+        assert int(row["corridor_n_90d"]) == len(c_hist)
+
+        # 3. Seller 14d open backlog & 7d incoming orders at checkout timestamp t
+        b_mask = (
+            (backlog_src["lead_seller_id"] == seller)
+            & (backlog_src["order_purchase_timestamp"] < t)
+            & (backlog_src["order_purchase_timestamp"] >= t - pd.Timedelta(days=14))
+            & (backlog_src["order_delivered_carrier_date"].isna() | (backlog_src["order_delivered_carrier_date"] > t))
+        )
+        assert int(row["seller_open_backlog_14d"]) == int(b_mask.sum())
+
+        v7_mask = (
+            (backlog_src["lead_seller_id"] == seller)
+            & (backlog_src["order_purchase_timestamp"] < t)
+            & (backlog_src["order_purchase_timestamp"] >= t - pd.Timedelta(days=7))
+        )
+        assert int(row["seller_orders_last_7d"]) == int(v7_mask.sum())

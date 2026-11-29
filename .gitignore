@@ -1,0 +1,26 @@
+# Python & uv virtual environments / caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+!uv.lock
+
+# Raw Kaggle dataset & generated pipeline outputs (reproduced locally via `uv run python run_pipeline.py`)
+data/*
+!data/raw/
+data/raw/*
+!data/raw/.gitkeep
+outputs/
+figures/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.ipynb_checkpoints/
