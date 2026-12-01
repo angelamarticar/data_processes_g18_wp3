@@ -47,7 +47,7 @@ def prepare_categorical_frame(
 
 
 def build_lr_pipeline() -> Pipeline:
-    """Standardized L2-regularized Logistic Regression over all 76 checkout features."""
+    """Standardized L2-regularized Logistic Regression over all 81 checkout features."""
     pre = ColumnTransformer([
         ("num", StandardScaler(), CHECKOUT_NUMERIC_FEATURES),
         ("cat", OneHotEncoder(handle_unknown="ignore", min_frequency=25), CHECKOUT_CATEGORICAL_FEATURES),

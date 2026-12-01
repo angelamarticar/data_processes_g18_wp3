@@ -73,7 +73,7 @@ NEG_REVIEW_DELTA = 0.5315           # Verified H1 delta (62.42% late - 9.27% on-
 PROD_ORDERS_PER_MONTH = 150_000     # WP2 production baseline (5,000 orders/day * 30d)
 AWS_PLATFORM_COST_BRL_MO = 3_100.0  # WP2 AWS platform baseline (~US$ 580/month)
 
-# Auditable checkout-safe feature schema (70 numeric + 6 categorical = 76)
+# Auditable checkout-safe feature schema (75 numeric + 6 categorical = 81)
 CHECKOUT_NUMERIC_FEATURES: list[str] = [
     "total_price_brl", "freight_value_brl", "gmv_brl", "freight_to_price_ratio",
     "total_weight_g", "log_total_weight_g", "total_volume_cm3", "log_total_volume_cm3",
@@ -92,11 +92,13 @@ CHECKOUT_NUMERIC_FEATURES: list[str] = [
     "seller_handoff_n_60d", "seller_late_handoff_rate_60d", "seller_mean_handoff_lag_60d",
     "seller_median_handling_sla_90d", "seller_open_backlog_14d", "seller_orders_last_7d",
     "seller_orders_last_30d", "seller_surge_ratio",
+    "seller_overdue_open_30d", "seller_overdue_rate_30d_shrunk",
     "corridor_n_90d", "corridor_is_sparse", "corridor_late_rate_30d_shrunk",
     "corridor_late_rate_90d_shrunk", "corridor_refund_rate_90d_shrunk",
     "corridor_transit_p50_90d", "corridor_transit_p90_90d",
     "dest_state_late_rate_30d_shrunk", "dest_state_late_rate_90d_shrunk",
-    "global_late_rate_30d", "global_refund_rate_30d",
+    "corridor_overdue_open_30d", "corridor_overdue_rate_30d_shrunk",
+    "global_late_rate_30d", "global_refund_rate_30d", "global_overdue_rate_30d",
     "promise_slack_vs_p50", "promise_slack_vs_p90", "promise_ratio_vs_p90",
 ]
 
@@ -115,7 +117,7 @@ POST_CHECKOUT_FORBIDDEN_COLUMNS: set[str] = {
     "review_creation_date", "review_answer_timestamp",
 }
 
-# 12 Collinear-Free Operational Risk Signals (exact partition of all 76 features for SHAP)
+# 12 Collinear-Free Operational Risk Signals (exact partition of all 81 features for SHAP)
 SIGNAL_GROUPS: list[tuple[str, str, list[str]]] = [
     ("Promise Window & Corridor Slack", "Promise & Calendar", [
         "promised_days", "promised_business_days", "promise_slack_vs_p50",
@@ -126,6 +128,7 @@ SIGNAL_GROUPS: list[tuple[str, str, list[str]]] = [
         "corridor_late_rate_90d_shrunk", "corridor_refund_rate_90d_shrunk",
         "corridor_transit_p50_90d", "corridor_transit_p90_90d",
         "dest_state_late_rate_30d_shrunk", "dest_state_late_rate_90d_shrunk",
+        "corridor_overdue_open_30d", "corridor_overdue_rate_30d_shrunk",
     ]),
     ("Origin-Destination Route & States", "Corridor & Route", [
         "seller_state", "customer_state", "corridor_sk", "macro_corridor",
@@ -147,6 +150,7 @@ SIGNAL_GROUPS: list[tuple[str, str, list[str]]] = [
         "seller_n_30d", "seller_n_60d", "seller_n_90d", "seller_prior_delivered_all",
         "seller_is_cold_start", "seller_open_backlog_14d",
         "seller_orders_last_7d", "seller_orders_last_30d", "seller_surge_ratio",
+        "seller_overdue_open_30d", "seller_overdue_rate_30d_shrunk",
     ]),
     ("Parcel Weight, Volume & Freight", "Parcel & Basket", [
         "freight_value_brl", "freight_to_price_ratio", "total_weight_g", "log_total_weight_g",
@@ -163,7 +167,7 @@ SIGNAL_GROUPS: list[tuple[str, str, list[str]]] = [
         "is_christmas_peak", "is_carnival_window",
     ]),
     ("Platform 30d Delay Climate", "Macro Climate", [
-        "global_late_rate_30d", "global_refund_rate_30d",
+        "global_late_rate_30d", "global_refund_rate_30d", "global_overdue_rate_30d",
     ]),
     ("Payment Method (Boleto / Installments)", "Payment & Buyer", [
         "is_boleto", "primary_payment_type", "payment_installments_max",

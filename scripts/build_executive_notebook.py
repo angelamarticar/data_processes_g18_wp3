@@ -51,7 +51,7 @@ def build_notebook() -> None:
         nbf.v4.new_markdown_cell(
             "## 1. Curated Gold Dataset & Zero-Leakage Point-in-Time Boundary\n"
             "- Reads raw CSV tables from `data/raw/` applying WP2 Silver/Gold rules: `96,470` delivered orders (`2,971` unlabelled quarantined).\n"
-            "- `76` strictly checkout-safe features (`70` numeric + `6` categorical); raw `shipping_limit_date` excluded because 78.8% are anchored to `order_approved_at`.\n"
+            "- `81` strictly checkout-safe features (`75` numeric + `6` categorical); raw `shipping_limit_date` excluded because 78.8% are anchored to `order_approved_at`.\n"
             "- Rolling seller & corridor features strictly enforce `delivered_ts < purchase_ts` (proven by brute-force oracle in `tests/test_pit_and_quality.py`)."
         ),
         nbf.v4.new_code_cell(

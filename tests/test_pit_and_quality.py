@@ -1,12 +1,14 @@
 """
 Automated WP2 Data Quality & WP3 Anti-Leakage Point-in-Time Test Suite.
 
-Four verification gates:
+Five verification gates:
   1. Population & WP1/WP2 target counts (96,470 labelled + 2,971 quarantined = 99,441).
   2. WP2 Silver quality rules (valid weights, non-null categories/coordinates, finite features).
   3. Strict checkout feature boundary (0 forbidden post-checkout columns in X).
-  4. Brute-force PIT oracle on 50 random orders proving vectorized rolling stats & backlog
-     strictly respect delivered_ts < purchase_ts with zero future leakage.
+  4. SHAP signal groups form an exact partition of the 81 checkout features.
+  5. Brute-force PIT oracle on 50 random orders proving vectorized rolling stats, backlog and
+     overdue-undelivered counts (seller, corridor, global) strictly use information known at
+     purchase time t, with zero future leakage.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from olist_wp3.config import (
     GOLD_PATH,
     OUT_DIR,
     POST_CHECKOUT_FORBIDDEN_COLUMNS,
+    SIGNAL_GROUPS,
     UNLABELLED_PATH,
 )
 
@@ -65,7 +68,7 @@ def test_population_and_wp1_wp2_targets(gold_df: pd.DataFrame, unlabelled_df: pd
 
 
 def test_wp2_silver_quality_gates(gold_df: pd.DataFrame) -> None:
-    """WP2 physical, spatial, and completeness gates hold across all 76 features."""
+    """WP2 physical, spatial, and completeness gates hold across all 81 features."""
     assert (gold_df["total_weight_g"] > 0).all()
     assert (gold_df["freight_value_brl"] >= 0).all()
     assert (gold_df["n_items"] >= 1).all() and (gold_df["n_sellers"] >= 1).all()
@@ -85,6 +88,13 @@ def test_strict_checkout_feature_boundary() -> None:
     assert {"max_shipping_limit_date", "shipping_limit_date", "order_approved_at"}.isdisjoint(selected)
 
 
+def test_signal_groups_partition_features() -> None:
+    """Every checkout feature belongs to exactly one SHAP signal group (Phase 5 grouping)."""
+    grouped = [col for _, _, cols in SIGNAL_GROUPS for col in cols]
+    assert len(grouped) == len(set(grouped)), "A feature appears in more than one signal group"
+    assert set(grouped) == set(ALL_CHECKOUT_FEATURES)
+
+
 def test_pit_rolling_features_match_bruteforce_oracle(
     gold_df: pd.DataFrame, unlabelled_df: pd.DataFrame
 ) -> None:
@@ -94,6 +104,9 @@ def test_pit_rolling_features_match_bruteforce_oracle(
 
     silver_all = pd.concat([gold_df, unlabelled_df], ignore_index=True)
     backlog_src = silver_all[silver_all["lead_seller_id"].notna() & (silver_all["order_status"] != "unavailable")]
+    overdue_src = silver_all[silver_all["order_status"] != "unavailable"]
+    overdue_due = overdue_src["promised_date"] + pd.Timedelta(days=1)
+    overdue_deliv = overdue_src["order_delivered_customer_date"]
 
     for idx in sample_indices:
         row = gold_df.iloc[idx]
@@ -133,3 +146,39 @@ def test_pit_rolling_features_match_bruteforce_oracle(
             & (backlog_src["order_purchase_timestamp"] >= t - pd.Timedelta(days=7))
         )
         assert int(row["seller_orders_last_7d"]) == int(v7_mask.sum())
+
+        v30_mask = (
+            (backlog_src["lead_seller_id"] == seller)
+            & (backlog_src["order_purchase_timestamp"] < t)
+            & (backlog_src["order_purchase_timestamp"] >= t - pd.Timedelta(days=30))
+        )
+        assert int(row["seller_orders_last_30d"]) == int(v30_mask.sum())
+
+        # 4. Overdue-undelivered orders at t: promise expired in [t-30d, t), not delivered by t
+        in_window = (overdue_due >= t - pd.Timedelta(days=30)) & (overdue_due < t)
+        still_open = overdue_deliv.isna() | (overdue_deliv > t)
+        oracle = {}
+        for level, grp_mask in (
+            ("global", pd.Series(True, index=overdue_src.index)),
+            ("corridor", overdue_src["corridor_sk"] == corridor),
+            ("seller", overdue_src["lead_seller_id"] == seller),
+        ):
+            due_mask = grp_mask & in_window
+            open_mask = due_mask & still_open
+            assert int(row[f"{level}_due_n_30d"]) == int(due_mask.sum())
+            assert row["order_id"] not in set(overdue_src.loc[open_mask, "order_id"])
+            assert (overdue_src.loc[open_mask, "order_purchase_timestamp"] < t).all()
+            oracle[level] = (int(due_mask.sum()), int(open_mask.sum()))
+
+        assert int(row["corridor_overdue_open_30d"]) == oracle["corridor"][1]
+        assert int(row["seller_overdue_open_30d"]) == oracle["seller"][1]
+
+        g_due, g_open = oracle["global"]
+        c_due, c_open = oracle["corridor"]
+        s_due, s_open = oracle["seller"]
+        g_rate = (g_open + 20.0 * 0.05) / (g_due + 20.0)
+        c_rate = (c_open + 30.0 * g_rate) / (c_due + 30.0)
+        s_rate = (s_open + 20.0 * c_rate) / (s_due + 20.0)
+        assert np.isclose(row["global_overdue_rate_30d"], g_rate, rtol=1e-9)
+        assert np.isclose(row["corridor_overdue_rate_30d_shrunk"], c_rate, rtol=1e-9)
+        assert np.isclose(row["seller_overdue_rate_30d_shrunk"], s_rate, rtol=1e-9)

@@ -110,43 +110,66 @@ def _window_quantiles_by_group(
     return q_lo, q_hi
 
 
+def _window_open_count_by_group(
+    query_df: pd.DataFrame,
+    hist_df: pd.DataFrame,
+    group_col: str,
+    window_time_col: str,
+    open_until_col: str,
+    lookback_days: int,
+    query_time_col: str = "order_purchase_timestamp",
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    For each query at time t, count group history rows with window_time in [t - lookback, t)
+    (n_in_window) and, among them, rows still open at t, i.e. open_until is NaT or > t (n_open).
+    Only timestamps <= t are compared against t, so no post-checkout information leaks in.
+    """
+    n_q = len(query_df)
+    n_in_window = np.zeros(n_q, dtype=np.int32)
+    n_open = np.zeros(n_q, dtype=np.int32)
+
+    q_times_all = query_df[query_time_col].values.astype("datetime64[ns]").astype(np.int64)
+    w_times_all = hist_df[window_time_col].values.astype("datetime64[ns]").astype(np.int64)
+    o_raw = hist_df[open_until_col].values.astype("datetime64[ns]").astype(np.int64)
+    o_times_all = np.where(o_raw == np.iinfo(np.int64).min, np.iinfo(np.int64).max, o_raw)
+    win_ns = np.int64(lookback_days) * DAY_NS
+
+    hist_groups: dict = {}
+    for grp, idxs in hist_df.groupby(group_col, sort=False).indices.items():
+        wt, ot = w_times_all[idxs], o_times_all[idxs]
+        order = np.argsort(wt, kind="mergesort")
+        hist_groups[grp] = (wt[order], ot[order])
+
+    for grp, q_idxs in query_df.groupby(group_col, sort=False).indices.items():
+        if grp not in hist_groups:
+            continue
+        wt_sorted, ot_sorted = hist_groups[grp]
+        qt = q_times_all[q_idxs]
+        rights = np.searchsorted(wt_sorted, qt, side="left")
+        lefts = np.searchsorted(wt_sorted, qt - win_ns, side="left")
+        n_in_window[q_idxs] = (rights - lefts).astype(np.int32)
+        opn = np.zeros(len(q_idxs), dtype=np.int32)
+        for pos, (l_i, r_i, t_val) in enumerate(zip(lefts, rights, qt)):
+            if r_i > l_i:
+                opn[pos] = int(np.count_nonzero(ot_sorted[l_i:r_i] > t_val))
+        n_open[q_idxs] = opn
+    return n_in_window, n_open
+
+
 def _compute_seller_open_backlog(
     silver_all: pd.DataFrame, query_df: pd.DataFrame, lookback_days: int = 14
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Count seller open orders bought in [t-14d, t) not yet handed to carrier at checkout time t."""
-    n_q = len(query_df)
-    backlog_14d = np.zeros(n_q, dtype=np.int32)
-    orders_7d = np.zeros(n_q, dtype=np.int32)
-    orders_30d = np.zeros(n_q, dtype=np.int32)
-
     valid_src = silver_all[silver_all["lead_seller_id"].notna() & (silver_all["order_status"] != "unavailable")]
-    q_times_all = query_df["order_purchase_timestamp"].values.astype("datetime64[ns]").astype(np.int64)
-    s_purch_all = valid_src["order_purchase_timestamp"].values.astype("datetime64[ns]").astype(np.int64)
-    s_hand_raw = valid_src["order_delivered_carrier_date"].values.astype("datetime64[ns]").astype(np.int64)
-    s_hand_all = np.where(s_hand_raw == np.iinfo(np.int64).min, np.iinfo(np.int64).max, s_hand_raw)
-
-    w7, w14, w30 = np.int64(7) * DAY_NS, np.int64(lookback_days) * DAY_NS, np.int64(30) * DAY_NS
-
-    seller_hist: dict = {}
-    for seller, idxs in valid_src.groupby("lead_seller_id", sort=False).indices.items():
-        pt, ht = s_purch_all[idxs], s_hand_all[idxs]
-        order = np.argsort(pt, kind="mergesort")
-        seller_hist[seller] = (pt[order], ht[order])
-
-    for seller, q_idxs in query_df.groupby("lead_seller_id", sort=False).indices.items():
-        if seller not in seller_hist:
-            continue
-        pt_sorted, ht_sorted = seller_hist[seller]
-        qt = q_times_all[q_idxs]
-        r_all = np.searchsorted(pt_sorted, qt, side="left")
-        orders_7d[q_idxs] = (r_all - np.searchsorted(pt_sorted, qt - w7, side="left")).astype(np.int32)
-        orders_30d[q_idxs] = (r_all - np.searchsorted(pt_sorted, qt - w30, side="left")).astype(np.int32)
-        l_14 = np.searchsorted(pt_sorted, qt - w14, side="left")
-        bl = np.zeros(len(q_idxs), dtype=np.int32)
-        for pos, (l_i, r_i, t_val) in enumerate(zip(l_14, r_all, qt)):
-            if r_i > l_i:
-                bl[pos] = int(np.sum(ht_sorted[l_i:r_i] > t_val))
-        backlog_14d[q_idxs] = bl
+    _, backlog_14d = _window_open_count_by_group(
+        query_df, valid_src, "lead_seller_id", "order_purchase_timestamp", "order_delivered_carrier_date", lookback_days
+    )
+    orders_7d, _ = _window_open_count_by_group(
+        query_df, valid_src, "lead_seller_id", "order_purchase_timestamp", "order_delivered_carrier_date", 7
+    )
+    orders_30d, _ = _window_open_count_by_group(
+        query_df, valid_src, "lead_seller_id", "order_purchase_timestamp", "order_delivered_carrier_date", 30
+    )
     return backlog_14d, orders_7d, orders_30d
 
 
@@ -230,6 +253,24 @@ def attach_pit_features(silver_all: pd.DataFrame) -> pd.DataFrame:
     gold["seller_surge_ratio"] = ord_7d / (ord_30d / 4.2857 + 1.0)
     cust = _window_sum_by_group(gold, silver_all, "customer_unique_id", "order_purchase_timestamp", "order_purchase_timestamp", [], [None])
     gold["customer_prior_orders"] = cust[(None, "_count")]
+
+    # 8. Overdue-undelivered pressure at checkout: orders whose promise expired in [t-30d, t)
+    #    (due_ts = end of promised day) and that are still not delivered at t. Canceled orders
+    #    are kept (no cancellation timestamp exists); only 'unavailable' is excluded, as in the backlog.
+    od_src = silver_all[silver_all["order_status"] != "unavailable"].copy()
+    od_src["_due_ts"] = od_src["promised_date"] + pd.Timedelta(days=1)
+    od_src["_global_key"] = 1
+    g_due, g_open = _window_open_count_by_group(gold, od_src, "_global_key", "_due_ts", "order_delivered_customer_date", 30)
+    c_due, c_open = _window_open_count_by_group(gold, od_src, "corridor_sk", "_due_ts", "order_delivered_customer_date", 30)
+    s_due, s_open = _window_open_count_by_group(
+        gold, od_src[od_src["lead_seller_id"].notna()], "lead_seller_id", "_due_ts", "order_delivered_customer_date", 30
+    )
+    gold["global_due_n_30d"], gold["corridor_due_n_30d"], gold["seller_due_n_30d"] = g_due, c_due, s_due
+    gold["global_overdue_rate_30d"] = (g_open + 20.0 * 0.05) / (g_due + 20.0)
+    gold["corridor_overdue_open_30d"] = c_open
+    gold["corridor_overdue_rate_30d_shrunk"] = (c_open + 30.0 * gold["global_overdue_rate_30d"]) / (c_due + 30.0)
+    gold["seller_overdue_open_30d"] = s_open
+    gold["seller_overdue_rate_30d_shrunk"] = (s_open + 20.0 * gold["corridor_overdue_rate_30d_shrunk"]) / (s_due + 20.0)
 
     gold["promise_slack_vs_p50"] = gold["promised_days"] - gold["corridor_transit_p50_90d"]
     gold["promise_slack_vs_p90"] = gold["promised_days"] - gold["corridor_transit_p90_90d"]

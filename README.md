@@ -117,11 +117,12 @@ After Phase 1 has generated `data/gold_orders_pit.parquet`, verify all WP2 data 
 uv run pytest -v
 ```
 
-Expected result: **`4 passed`**:
+Expected result: **`5 passed`**:
 1. `test_population_and_wp1_wp2_targets` — Reconciles exact WP1/WP2 counts (`96,470` delivered + `2,971` quarantined = `99,441`, `6,534` late, `4,664` refund-eligible totaling `R$ 120,869.13`).
-2. `test_wp2_silver_quality_gates` — Verifies physical/spatial invariants and zero `NaN`/`inf` values across all 76 checkout features.
+2. `test_wp2_silver_quality_gates` — Verifies physical/spatial invariants and zero `NaN`/`inf` values across all 81 checkout features.
 3. `test_strict_checkout_feature_boundary` — Enforces zero overlap between checkout features and all 17 forbidden post-checkout columns (`order_approved_at`, `shipping_limit_date`, deliveries, reviews, targets).
-4. `test_pit_rolling_features_match_bruteforce_oracle` — Independently recomputes 90d seller/corridor history (`delivered_ts < purchase_ts`), 14d open backlog, and 7d order volume by brute force on 50 random orders to mathematically prove zero temporal leakage.
+4. `test_signal_groups_partition_features` — Ensures the 12 SHAP signal groups cover every checkout feature exactly once.
+5. `test_pit_rolling_features_match_bruteforce_oracle` — Independently recomputes 90d seller/corridor history (`delivered_ts < purchase_ts`), 14d open backlog, 7d/30d order volume, and 30d overdue-undelivered counts and shrunk rates (seller, corridor, global: promise expired in `[t-30d, t)` and not delivered by `t`) by brute force on 50 random orders to mathematically prove zero temporal leakage.
 
 ---
 
@@ -129,7 +130,7 @@ Expected result: **`4 passed`**:
 
 Once `run_pipeline.py` finishes, the following folders are populated automatically:
 
-- `data/` — `gold_orders_pit.parquet` (`96,470 × 128`) and `silver_orders_unlabelled.parquet` (`2,971` quarantined orders).
+- `data/` — `gold_orders_pit.parquet` (`96,470 × 136`) and `silver_orders_unlabelled.parquet` (`2,971` quarantined orders).
 - `outputs/` — `phase1_gold_audit.json` through `phase5_explainability_and_mlops.json`, `monthly_regime_summary.csv`, `h1_nlp_audit_samples.csv`, out-of-sample prediction Parquet files, and `best_model_artifacts.joblib`.
 - `figures/` — 10 publication-ready 300 DPI PNG figures used in `TEAM-WP3.pdf`.
 - `notebooks/WP3_Olist_Late_Delivery.ipynb` — Interactive walkthrough notebook (launch with `uv run jupyter lab` or open in VS Code).
@@ -142,18 +143,50 @@ All random seeds are fixed (`seed=42`). Your reproduced JSON files in `outputs/`
 | :--- | :--- | :--- |
 | **Phase 1 — Gold PIT Dataset** | Labelled Gold / Quarantined Silver | `96,470` / `2,971` (`99,441` total) |
 | **Phase 1 — Targets** | `is_late` / `is_refund_eligible` (`>3d`) | `6,534` (`6.77%`) / `4,664` (`4.83%`, `R$ 120,869.13`) |
-| **Phase 1 — Schema** | Strictly checkout-safe features | `76` (`70` numeric + `6` categorical; `0` leaked) |
+| **Phase 1 — Schema** | Strictly checkout-safe features | `81` (`75` numeric + `6` categorical; `0` leaked) |
 | **Phase 2 — H1 (Delays -> Reviews)** | Adjusted `>3d` ATE / PT NLP delay blame | `+64.7 pp` (`OR = 31.1x`) / `73.2%` delay vs `2.5%` defect-only |
 | **Phase 2 — H3 (Persistence)** | Shock-adj. lag-1 Spearman (`handoff` / `corridor`) | `0.44` / `0.40`; `72.1%` of delays failed purely in carrier transit |
 | **Phase 2 — H4 (Expectation Effect)** | Equal `17–19d` transit rating / FE `>3d` penalty | `4.12★` On-Time vs `1.90★` `>3d` Late / `-1.79★` (~77 actual days) |
-| **Phase 3 — Model Winner (H2)** | `Logistic_Regression` Val / Untouched OOT Test AUC | `0.7330` / `0.7069` (Platt ECE `0.00831`, Top-10% Refund `R$` `36.9%`) |
-| **Phase 3 — Challenger & Heuristic** | `LightGBM` / `Heuristic_Distance` OOT Test AUC | `0.6995` / `0.4006` (collapses when SP promises cut to `10.1d`) |
-| **Phase 3 — 10-Mo Rolling CV** | Monthly-retrained `Logistic_Regression` Avg AUC | `0.681 ± 0.065` (Avg Top-10% Refund `R$` `32.6%`) |
-| **Phase 4 — Policy D (`P × Freight`, Top-10%)** | 10-Mo Cycle Net Cash after AWS (`150k` orders/mo) | **`R$ 25,741/mo`** (`95% CI: R$ 21,698 – R$ 29,689/mo`), `39.4%` Refund `R$` |
-| **Phase 4 — Reputation & Break-Even** | Avoided 1–2★ reviews/mo / Break-even conv. drop | `~646` reviews/mo / `6.4%` conversion drop (`8/10` months profitable) |
-| **Phase 5 — Explainability & Drift** | LR vs LightGBM 12-signal Spearman / First PSI alert | `ρ = 0.580` (`p = 0.048`), #1 Promise Slack (`25.4%`) / **June 2018** (`PSI = 0.27 > 0.20`) |
+| **Phase 3 — Model Winner (H2)** | `Logistic_Regression` Val / Untouched OOT Test AUC | `0.7478` / `0.7103` (Platt ECE `0.01016`, Top-10% Refund `R$` `36.9%`) |
+| **Phase 3 — Challenger & Heuristic** | `LightGBM` / `Heuristic_Distance` OOT Test AUC | `0.6535` / `0.4006` (collapses when SP promises cut to `10.1d`) |
+| **Phase 3 — 10-Mo Rolling CV** | Monthly-retrained `Logistic_Regression` Avg AUC | `0.683 ± 0.061` (Avg Top-10% Refund `R$` `32.7%`) |
+| **Phase 4 — Policy D (`P × Freight`, Top-10%)** | 10-Mo Cycle Net Cash after AWS (`150k` orders/mo) | **`R$ 26,129/mo`** (`95% CI: R$ 22,162 – R$ 30,071/mo`), `39.7%` Refund `R$` |
+| **Phase 4 — Reputation & Break-Even** | Avoided 1–2★ reviews/mo / Break-even conv. drop | `~664` reviews/mo / `6.5%` conversion drop (`8/10` months profitable) |
+| **Phase 5 — Explainability & Drift** | LR vs LightGBM 12-signal Spearman / First PSI alert | `ρ = 0.678` (`p = 0.015`), #1 Promise Slack (`22.6%`) / **June 2018** (`PSI = 0.27 > 0.20`) |
 
 *(Serving latency benchmarks in `phase3_model_comparison.json` naturally vary slightly by CPU hardware, typically `< 0.05 ms` p95 for Logistic Regression and `< 1 ms` for LightGBM against the `150 ms` checkout SLA.)*
+
+---
+
+### 8. Optional: Local Scalability Simulation (Training Volume & Concurrent Scoring)
+
+The production deployment follows the WP2 architecture in the project report (FastAPI on ECS Fargate, ElastiCache/Redis feature store, monthly retraining in the nightly batch). `scripts/06_scalability_benchmark.py` is only a small **local simulation** that gives order-of-magnitude estimates: how training time grows with data volume and how a scoring service behaves under simultaneous requests. It is **not** part of `run_pipeline.py`: it takes ~11 minutes and its timings depend on the machine. It needs Phases 1 and 3 outputs and the `bench` dependency group:
+
+```bash
+uv sync --group bench
+uv run python scripts/06_scalability_benchmark.py           # full run (~11 min)
+uv run python scripts/06_scalability_benchmark.py --quick   # smoke run (~4 min)
+```
+
+Outputs: `outputs/phase6_scalability_benchmark.json` (with machine metadata) and `figures/fig_p6_scalability.png`.
+
+- **Training:** times the PIT feature build on 10–100% of the real orders, and Logistic Regression / LightGBM fits from 10k rows up to 1.8M (one year at the WP2 volume of 150k orders/month; rows beyond the real 96k are resampled with replacement). A size is skipped, and recorded as skipped, if its memory estimate exceeds 80% of the free RAM.
+- **Serving:** starts a local FastAPI + uvicorn scoring service (`src/olist_wp3/scalability/serving.py`) with the OOT test orders held in memory in place of Redis, and sends 1–64 concurrent keep-alive clients (spread over up to 4 client processes) with 1 and 4 workers. `/score` is the fast dot-product path; `/score_sklearn` runs `Pipeline.predict_proba` on a one-row DataFrame. Both return the same Platt-calibrated probability (checked to `< 1e-16`).
+
+Estimates from one local run on a 4-core / 8-thread AMD laptop with 15 GB RAM (only ~2.2 GB free during the run), Windows 11, Python 3.12:
+
+| Benchmark | Result |
+| :--- | :--- |
+| PIT feature build, all 99,441 orders | `53 s`; grows as `N^1.08` → ~`18 min` extrapolated for 1.8M orders |
+| Logistic Regression fit, 96k / 200k rows | `4.7 s` / `13.3 s`; grows as `N^1.05` → ~`2 min` extrapolated for 1.8M |
+| LightGBM fit (150 trees), 96k / 200k rows | `2.5 s` / `5.4 s`; `N^0.66` (fixed overheads dominate at these sizes, so extrapolation is optimistic) |
+| 500k / 1M / 1.8M rows | **Skipped: not enough free RAM** (LR peaks at +634 MB for 200k rows; ~5.7 GB estimated for 1.8M) |
+| `/score`, 1 worker, 1 → 64 clients | p95 `1.4 ms` → `68 ms`; ~`900–1,350 req/s` |
+| `/score`, 4 workers, 64 clients | p95 `72 ms`; up to `2,578 req/s` (client and server share the same 4 cores) |
+| `/score_sklearn`, 1 worker | ~`40–60 req/s`; p95 above the 150 ms SLA from 8 clients (`243 ms`), `1.6 s` at 64 |
+| `/score_sklearn`, 4 workers | up to `147 req/s`; p95 above the SLA from 8 clients (`196 ms`), `727 ms` at 64 |
+
+Against the WP2 design load (0.4 scoring requests/s on average, bursts of up to 45 req/s at the Black Friday peak), one local worker on the fast path served ~1,200 req/s, and its single-client p95 (1.4 ms) fits the 10 ms inference budget of the WP2 latency breakdown; the sklearn path (19 ms) does not. Extrapolated monthly retraining on one year of orders (~18 min feature build + ~2 min fit) fits the nightly batch. These are local estimates: client and server share the same cores, and there is no network, load balancer or Redis in the path, so they do not replace the production p95 measured in shadow mode.
 
 ---
 
@@ -168,7 +201,7 @@ data_processes_g18_wp3/
 ├── .gitignore                               # Excludes .venv, raw CSVs, and regenerated outputs/figures
 ├── src/
 │   └── olist_wp3/                           # Reusable modular Python package (SRP & DRY)
-│       ├── config.py                        # Central paths, split dates, business params, 76 features & SHAP groups
+│       ├── config.py                        # Central paths, split dates, business params, 81 features & SHAP groups
 │       ├── metrics.py                       # Shared ROC-AUC, PR-AUC, Brier, ECE, Top-k capture & PSI drift
 │       ├── plotting.py                      # Shared Team 18 palette & 300 DPI matplotlib styling
 │       ├── data/                            # Phase 1: CSV loader, WP2 Silver rules, O(N log N) PIT rolling features
@@ -187,15 +220,21 @@ data_processes_g18_wp3/
 │       ├── business/                        # Phase 4: R$/1-2★ cost matrix, 4 policies, bootstrap CIs & sensitivity
 │       │   ├── economics.py
 │       │   └── plots.py
-│       └── explainability/                  # Phase 5: 12-signal grouped SHAP, TP/TN/FN waterfalls, cold-start & PSI
-│           ├── shap_analysis.py
+│       ├── explainability/                  # Phase 5: 12-signal grouped SHAP, TP/TN/FN waterfalls, cold-start & PSI
+│       │   ├── shap_analysis.py
+│       │   └── plots.py
+│       └── scalability/                     # Optional: training-volume timing, FastAPI scoring service, load generator
+│           ├── training.py
+│           ├── serving.py
+│           ├── load.py
 │           └── plots.py
-├── scripts/                                 # Thin phase CLI runners (44–147 lines each)
+├── scripts/                                 # Thin phase CLI runners (+ optional 06 scalability benchmark)
 │   ├── 01_build_gold_pit_dataset.py
 │   ├── 02_validate_hypotheses.py
 │   ├── 03_train_compare_models.py
 │   ├── 04_business_threshold.py
 │   ├── 05_explainability_errors.py
+│   ├── 06_scalability_benchmark.py         # Optional (uv sync --group bench)
 │   └── build_executive_notebook.py
 ├── tests/
 │   └── test_pit_and_quality.py              # Automated WP2 quality gates & brute-force PIT oracle tests
