@@ -1,0 +1,14 @@
+# WP4 prototype UI (src/olist_wp3/exploitation/ui). Run Streamlit from the repository root.
+# Blue primary keeps red reserved for the "critical" status colour.
+[theme]
+base = "light"
+primaryColor = "#257de0"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f6f8"
+textColor = "#191919"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

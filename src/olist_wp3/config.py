@@ -72,6 +72,8 @@ BASE_CONV_DROP = 0.015              # Conservative relative checkout conversion 
 NEG_REVIEW_DELTA = 0.5315           # Verified H1 delta (62.42% late - 9.27% on-time)
 PROD_ORDERS_PER_MONTH = 150_000     # WP2 production baseline (5,000 orders/day * 30d)
 AWS_PLATFORM_COST_BRL_MO = 3_100.0  # WP2 AWS platform baseline (~US$ 580/month)
+FLAG_CAPACITY_FRAC = 0.10           # WP1 Playbook A capacity: ~10% of checkout orders
+TRAILING_CUTOFF_WINDOW_DAYS = 30    # Daily checkout cutoff (00:00 snapshot) = p90 of scores purchased in [d-30d, d)
 
 # Auditable checkout-safe feature schema (75 numeric + 6 categorical = 81)
 CHECKOUT_NUMERIC_FEATURES: list[str] = [

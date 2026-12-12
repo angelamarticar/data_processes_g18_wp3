@@ -32,6 +32,11 @@ bench = [
 dev = [
     "pytest>=8.3.0",
 ]
+wp4 = [
+    "duckdb>=1.1.0",
+    "streamlit>=1.40.0",
+    "playwright>=1.48.0",
+]
 
 [build-system]
 requires = ["hatchling"]

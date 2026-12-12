@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 import shap
@@ -13,6 +15,92 @@ from olist_wp3.metrics import compute_psi
 from olist_wp3.modeling import prepare_categorical_frame
 
 
+@dataclass(frozen=True)
+class LinearShapReference:
+    """Training-set reference of the winning LR pipeline, enough to explain any encoded order.
+
+    Attributes:
+        mean_encoded: Mean of the encoded training matrix (the SHAP baseline point).
+        weights: LR coefficients over the encoded columns.
+        intercept: LR intercept.
+        n_num: Number of numeric features (one encoded column each, in order).
+        cat_slices: Encoded column range [start, stop) of each categorical feature.
+        feat_names: Original feature names (numeric first, then categorical).
+    """
+
+    mean_encoded: np.ndarray
+    weights: np.ndarray
+    intercept: float
+    n_num: int
+    cat_slices: tuple[tuple[int, int], ...]
+    feat_names: tuple[str, ...]
+
+    @property
+    def base_value(self) -> float:
+        """Expected log-odds over the training set."""
+        return float(self.intercept + np.dot(self.weights, self.mean_encoded))
+
+
+def linear_shap_reference(
+    lr_pipeline, train_df: pd.DataFrame, num_feats: list[str], cat_feats: list[str]
+) -> LinearShapReference:
+    """Build the Linear SHAP reference of `lr_pipeline` from its training set.
+
+    Args:
+        lr_pipeline: Fitted `build_lr_pipeline()` with steps "pre" and "clf".
+        train_df: Training orders.
+        num_feats: Numeric checkout features.
+        cat_feats: Categorical checkout features.
+
+    Returns:
+        The reference; computing it once lets single orders be explained without re-encoding train.
+    """
+    pre = lr_pipeline.named_steps["pre"]
+    clf = lr_pipeline.named_steps["clf"]
+    all_feats = num_feats + cat_feats
+    Z_tr = pre.transform(train_df[all_feats])
+    mean_tr = np.asarray(Z_tr.mean(axis=0)).ravel() if hasattr(Z_tr, "toarray") else Z_tr.mean(axis=0)
+
+    ohe = pre.named_transformers_["cat"]
+    slices = []
+    col_cursor = len(num_feats)
+    for idx_c, cats_out in enumerate(ohe.categories_):
+        if hasattr(ohe, "infrequent_categories_") and ohe.infrequent_categories_[idx_c] is not None:
+            n_cols_c = (len(cats_out) - len(ohe.infrequent_categories_[idx_c])) + 1
+        else:
+            n_cols_c = len(cats_out)
+        slices.append((col_cursor, col_cursor + n_cols_c))
+        col_cursor += n_cols_c
+    assert col_cursor == len(clf.coef_[0])
+
+    return LinearShapReference(
+        mean_encoded=mean_tr,
+        weights=clf.coef_[0],
+        intercept=float(clf.intercept_[0]),
+        n_num=len(num_feats),
+        cat_slices=tuple(slices),
+        feat_names=tuple(all_feats),
+    )
+
+
+def linear_shap_from_encoded(Z_dense: np.ndarray, ref: LinearShapReference) -> np.ndarray:
+    """Exact Linear SHAP per original feature for already-encoded orders.
+
+    Args:
+        Z_dense: Dense encoded rows, shape (n, n_encoded_columns).
+        ref: Reference from `linear_shap_reference`.
+
+    Returns:
+        Array (n, n_features) of log-odds contributions; each row sums to logit - base_value.
+    """
+    phi_raw = (np.atleast_2d(Z_dense) - ref.mean_encoded) * ref.weights
+    phi_feat = np.zeros((phi_raw.shape[0], len(ref.feat_names)), dtype=np.float64)
+    phi_feat[:, : ref.n_num] = phi_raw[:, : ref.n_num]
+    for idx_c, (start, stop) in enumerate(ref.cat_slices):
+        phi_feat[:, ref.n_num + idx_c] = phi_raw[:, start:stop].sum(axis=1)
+    return phi_feat
+
+
 def exact_linear_shap_by_feature(
     lr_pipeline,
     train_df: pd.DataFrame,
@@ -21,45 +109,15 @@ def exact_linear_shap_by_feature(
     cat_feats: list[str],
 ) -> tuple[np.ndarray, float, list[str]]:
     """Exact additive Linear SHAP per original checkout feature (zero approximation)."""
-    pre = lr_pipeline.named_steps["pre"]
-    clf = lr_pipeline.named_steps["clf"]
-    w = clf.coef_[0]
-    b = float(clf.intercept_[0])
+    ref = linear_shap_reference(lr_pipeline, train_df, num_feats, cat_feats)
+    Z_te = lr_pipeline.named_steps["pre"].transform(target_df[list(ref.feat_names)])
+    Z_te_dense = Z_te.toarray() if hasattr(Z_te, "toarray") else np.asarray(Z_te)
+    phi_feat = linear_shap_from_encoded(Z_te_dense, ref)
 
-    all_feats = num_feats + cat_feats
-    Z_tr = pre.transform(train_df[all_feats])
-    Z_te = pre.transform(target_df[all_feats])
-
-    if hasattr(Z_tr, "toarray"):
-        mean_tr = np.asarray(Z_tr.mean(axis=0)).ravel()
-        Z_te_dense = Z_te.toarray()
-    else:
-        mean_tr = Z_tr.mean(axis=0)
-        Z_te_dense = np.asarray(Z_te)
-
-    base_value = float(b + np.dot(w, mean_tr))
-    phi_raw = (Z_te_dense - mean_tr) * w
-
-    n_num = len(num_feats)
-    ohe = pre.named_transformers_["cat"]
-    phi_feat = np.zeros((len(target_df), len(all_feats)), dtype=np.float64)
-    phi_feat[:, :n_num] = phi_raw[:, :n_num]
-
-    col_cursor = n_num
-    for idx_c, cats_out in enumerate(ohe.categories_):
-        if hasattr(ohe, "infrequent_categories_") and ohe.infrequent_categories_[idx_c] is not None:
-            n_infreq = len(ohe.infrequent_categories_[idx_c])
-            n_cols_c = (len(cats_out) - n_infreq) + 1
-        else:
-            n_cols_c = len(cats_out)
-        phi_feat[:, n_num + idx_c] = phi_raw[:, col_cursor : col_cursor + n_cols_c].sum(axis=1)
-        col_cursor += n_cols_c
-
-    assert col_cursor == phi_raw.shape[1]
-    logits_check = clf.decision_function(Z_te)
-    max_err = float(np.max(np.abs((base_value + phi_feat.sum(axis=1)) - logits_check)))
+    logits_check = lr_pipeline.named_steps["clf"].decision_function(Z_te)
+    max_err = float(np.max(np.abs((ref.base_value + phi_feat.sum(axis=1)) - logits_check)))
     assert max_err < 1e-9, f"Linear SHAP additivity error: {max_err}"
-    return phi_feat, base_value, all_feats
+    return phi_feat, ref.base_value, list(ref.feat_names)
 
 
 def aggregate_to_operational_signals(

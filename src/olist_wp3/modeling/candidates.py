@@ -81,7 +81,7 @@ def fit_and_predict_all_models(
 
     val_preds, test_preds, fitted_models, latencies = {}, {}, {}, {}
 
-    # 0. Heuristic Distance Baseline (WP1/WP2 fallback rule)
+    # 0. Heuristic Distance Baseline (WP1 reference rule)
     h_cols = ["is_interstate", "log_haversine_km"]
     m0 = Pipeline([("scaler", StandardScaler()), ("lr", LogisticRegression(C=1.0, max_iter=500, random_state=42))])
     m0.fit(train_df[h_cols], y_tr)

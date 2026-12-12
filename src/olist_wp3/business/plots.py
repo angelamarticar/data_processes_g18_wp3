@@ -50,10 +50,10 @@ def make_business_figures(
     ax1.plot(
         sweep_df["flag_pct"], sweep_df["heur_net_after_aws_k"],
         color=SLATE, lw=1.7, ls="--",
-        label="Policy A: Distance Heuristic Fallback",
+        label="Policy A: Distance Heuristic (WP1 baseline)",
     )
     ax1.axhline(0.0, color=CRIMSON, lw=1.2, ls=":", label="Break-Even After AWS (R$ 0)")
-    ax1.axvline(10.0, color=AMBER, lw=1.4, ls="--", alpha=0.85, label="WP1 Playbook A Cap (10% Flagged)")
+    ax1.axvline(10.0, color=AMBER, lw=1.4, ls="--", alpha=0.85, label="WP1 Playbook A Cap (Trailing p90)")
 
     r10 = sweep_df.loc[sweep_df["flag_pct"] == 10.0].iloc[0]
     peak_row = sweep_df.loc[sweep_df["ev_net_after_aws_k"].idxmax()]
@@ -74,7 +74,7 @@ def make_business_figures(
         arrowprops=dict(arrowstyle="->", color=BLUE, lw=1.1),
     )
 
-    ax1.set_xlabel("Share of Checkout Orders Routed to Playbook A (%)")
+    ax1.set_xlabel("Nominal Flag Share = 1 - Trailing-30d Cutoff Quantile (%)")
     ax1.set_ylabel("Monthly Net Cash Savings After AWS (R$ thousands / mo)")
     ax1.set_title("A. Decision Threshold Curve (10-Month Production Cycle)\n(Scaled to 5,000 Orders/Day; Base α=50%, Conv. Drop=1.5%)")
     ax1.set_xlim(1, 36)
@@ -83,10 +83,10 @@ def make_business_figures(
     ax1.legend(loc="lower right", frameon=True, facecolor="white", edgecolor=GRID_COL, fontsize=7.6)
 
     pol_keys = [
-        ("policy_a_heuristic_top10", "Policy A\nHeuristic\nTop-10%"),
+        ("policy_a_heuristic_trailing_p90", "Policy A\nHeuristic\nTrailing p90"),
         ("policy_b_static_prob_threshold", "Policy B\nStatic Prob\nThreshold"),
-        ("policy_c_rolling_top10_prob", "Policy C\nML Risk\nTop-10%"),
-        ("policy_d_rolling_top10_ev_freight", "Policy D\nML Expected\nValue Top-10%"),
+        ("policy_c_trailing_p90_prob", "Policy C\nML Risk\nTrailing p90"),
+        ("policy_d_trailing_p90_ev_freight", "Policy D\nML Expected\nValue Trailing p90"),
     ]
     x = np.arange(len(pol_keys))
     w = 0.36
@@ -105,7 +105,7 @@ def make_business_figures(
     ax2.set_xticklabels([lbl for _, lbl in pol_keys], fontsize=8.3)
     ax2.set_ylabel("Monthly Net Cash Savings After AWS (R$ thousands / mo)")
     ax2.set_ylim(min(min(net_10m), min(net_oot), -5) - 6, max(net_10m) + 12)
-    ax2.set_title("B. Operational Policy Comparison (Net of R$ 3.1k/mo AWS)\n(Policy D Maximizes Cash Within Fixed 10% Capacity)")
+    ax2.set_title("B. Operational Policy Comparison (Net of R$ 3.1k/mo AWS)\n(A/C/D: Score > p90 of Orders Purchased in [t-30d, t))")
     clean_axes(ax2, "y")
     ax2.legend(loc="upper left", frameon=True, facecolor="white", edgecolor=GRID_COL, fontsize=7.8)
     save_figure(fig, FIG_DIR / "fig_p4_threshold_and_policies.png")
@@ -132,24 +132,25 @@ def make_business_figures(
     ax1.set_yticklabels([f"{int(a*100)}%" for a in alphas], fontsize=8.5)
     ax1.set_xlabel("Relative Checkout Conversion Drop on Flagged Orders (%)")
     ax1.set_ylabel("Playbook A Delay Resolution Effectiveness (α)")
-    ax1.set_title("A. Break-Even Sensitivity: Policy D Top-10% (R$ k/mo Net of AWS)\n(Black Box = Base Case: α=50%, 1.5% Conversion Drop)")
+    ax1.set_title("A. Break-Even Sensitivity: Policy D Trailing p90 (R$ k/mo Net of AWS)\n(Black Box = Base Case: α=50%, 1.5% Conversion Drop)")
     cbar = fig.colorbar(im, ax=ax1, fraction=0.046, pad=0.04)
     cbar.set_label("Net Cash Savings After AWS (R$ k/month)", fontsize=8.5)
 
     xm = np.arange(len(monthly_econ_df))
     w2 = 0.27
     ax2.bar(xm - w2, monthly_econ_df["policy_b_net_k"], w2, color=SLATE, alpha=0.8, label="Policy B: Static Prob Threshold")
-    ax2.bar(xm, monthly_econ_df["policy_c_net_k"], w2, color=TEAL, label="Policy C: Rolling Top-10% P(late)")
-    ax2.bar(xm + w2, monthly_econ_df["policy_d_net_k"], w2, color=BLUE, label="Policy D: Rolling Top-10% EV (P×Freight)")
+    ax2.bar(xm, monthly_econ_df["policy_c_net_k"], w2, color=TEAL, label="Policy C: Trailing-p90 P(late)")
+    ax2.bar(xm + w2, monthly_econ_df["policy_d_net_k"], w2, color=BLUE, label="Policy D: Trailing-p90 EV (P×Freight)")
     ax2.axhline(0.0, color=CRIMSON, lw=1.2, ls=":")
     ax2.set_xticks(xm)
     ax2.set_xticklabels(monthly_econ_df["ym"], rotation=30, ha="right", fontsize=8.3)
     ax2.set_ylabel("Net Monthly Cash After AWS (R$ k/mo @ 150k orders)")
     ax2.set_xlabel("Production Simulation Month (Retrained Monthly on Mature Outcomes)")
     n_prof_d = int((monthly_econ_df["policy_d_net_k"] > 0).sum())
+    n_win_d = int(monthly_econ_df["d_wins"].sum()) if "d_wins" in monthly_econ_df else 0
     ax2.set_title(
         f"B. Monthly Cash Resilience Across Regimes\n"
-        f"(Policy D Profitable in {n_prof_d}/{len(monthly_econ_df)} Months; Only Calm Jun & Policy-Cut Aug Dip)"
+        f"(Policy D Profitable in {n_prof_d}/{len(monthly_econ_df)} Months; Best Policy in {n_win_d}/{len(monthly_econ_df)})"
     )
     clean_axes(ax2, "y")
     ax2.legend(loc="upper right", frameon=True, facecolor="white", edgecolor=GRID_COL, fontsize=7.8)

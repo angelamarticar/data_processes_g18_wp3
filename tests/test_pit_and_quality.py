@@ -19,6 +19,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from olist_wp3.business.economics import (
+    cutoff_col,
+    daily_trailing_cutoffs,
+    trailing_cutoffs,
+    trailing_quantile_cutoffs,
+)
 from olist_wp3.config import (
     ALL_CHECKOUT_FEATURES,
     CHECKOUT_CATEGORICAL_FEATURES,
@@ -27,6 +33,7 @@ from olist_wp3.config import (
     OUT_DIR,
     POST_CHECKOUT_FORBIDDEN_COLUMNS,
     SIGNAL_GROUPS,
+    TRAILING_CUTOFF_WINDOW_DAYS,
     UNLABELLED_PATH,
 )
 
@@ -182,3 +189,78 @@ def test_pit_rolling_features_match_bruteforce_oracle(
         assert np.isclose(row["global_overdue_rate_30d"], g_rate, rtol=1e-9)
         assert np.isclose(row["corridor_overdue_rate_30d_shrunk"], c_rate, rtol=1e-9)
         assert np.isclose(row["seller_overdue_rate_30d_shrunk"], s_rate, rtol=1e-9)
+
+
+def _load_cutoff_stream(kind: str) -> tuple[pd.DataFrame, pd.DataFrame, str, str | None]:
+    """(evaluation orders, seed orders, score column, model-month group column) as used in Phase 4."""
+    if kind == "oot_test":
+        path = OUT_DIR / "test_predictions.parquet"
+        assert path.exists(), "Run scripts/03_train_compare_models.py before pytest."
+        preds = pd.read_parquet(path)
+        val = preds[preds["split"] == "validation"].reset_index(drop=True)
+        oot = preds[preds["split"] == "oot_test"].reset_index(drop=True)
+        for d in (val, oot):
+            d["ev_score"] = d["prob_late_winner_platt"] * d["freight_value_brl"]
+        return oot, val, "ev_score", None
+    roll_path, seed_path = OUT_DIR / "rolling_cv_predictions.parquet", OUT_DIR / "rolling_cv_seed_scores.parquet"
+    assert roll_path.exists() and seed_path.exists(), "Run scripts/03_train_compare_models.py before pytest."
+    roll, seed = pd.read_parquet(roll_path), pd.read_parquet(seed_path)
+    for d in (roll, seed):
+        d["ev_score"] = d["rolling_lr_prob"] * d["freight_value_brl"]
+    return roll, seed, "ev_score", "ym"
+
+
+@pytest.mark.parametrize("kind", ["oot_test", "rolling_10m"])
+def test_trailing_cutoff_uses_only_past_purchases(kind: str) -> None:
+    """Brute-force oracle on 50 orders: the cutoff of day d uses only orders purchased in [d-30d, d)."""
+    eval_df, seed_df, score_col, group_col = _load_cutoff_stream(kind)
+    q = 0.90
+    window = pd.Timedelta(days=TRAILING_CUTOFF_WINDOW_DAYS)
+    vectorized = trailing_cutoffs(eval_df, score_col, seed_df, [q], group_col=group_col)[:, 0]
+    table = daily_trailing_cutoffs(eval_df, score_col, seed_df, [q], group_col=group_col)
+    keys = ["cutoff_date"] if group_col is None else [group_col, "cutoff_date"]
+    table_lookup = table.set_index(keys)[cutoff_col(q)]
+    eval_day = eval_df["order_purchase_timestamp"].dt.normalize()
+
+    rng = np.random.default_rng(42)
+    for idx in rng.choice(len(eval_df), size=50, replace=False):
+        row = eval_df.iloc[idx]
+        t = row["order_purchase_timestamp"]
+        d = t.normalize()
+
+        if group_col is None:
+            stream = pd.concat([seed_df, eval_df], ignore_index=True)
+            same_day = (eval_day == d).to_numpy()
+            key = d
+        else:
+            g = row[group_col]
+            stream = pd.concat([seed_df[seed_df[group_col] == g], eval_df[eval_df[group_col] == g]], ignore_index=True)
+            same_day = ((eval_day == d) & (eval_df[group_col] == g)).to_numpy()
+            key = (g, d)
+
+        # 1. Brute force: p90 over orders purchased in [d-30d, d) with plain boolean filtering
+        pool = stream[(stream["order_purchase_timestamp"] >= d - window) & (stream["order_purchase_timestamp"] < d)]
+        assert len(pool) > 0
+        assert (pool["order_purchase_timestamp"] < d).all()
+        assert row["order_id"] not in set(pool["order_id"])
+        oracle = float(np.quantile(pool[score_col].to_numpy(dtype=float), q))
+        assert np.isclose(vectorized[idx], oracle, rtol=1e-12, atol=0.0)
+
+        # 2. Seeding works: the window already starts within a day of d-30d
+        assert pool["order_purchase_timestamp"].min() < d - window + pd.Timedelta(days=1)
+
+        # 3. Counterfactual: scrambling every score purchased from 00:00 of day d onwards (earlier
+        #    same-day orders, the order itself and every later order) leaves the cutoff unchanged.
+        ts = stream["order_purchase_timestamp"].to_numpy()
+        sc = stream[score_col].to_numpy(dtype=float).copy()
+        future = ts >= np.datetime64(d)
+        sc[future] = rng.uniform(0.0, 1e3, size=int(future.sum()))
+        perturbed = trailing_quantile_cutoffs(ts, sc, np.array([d], dtype="datetime64[ns]"), [q])[0, 0]
+        assert perturbed == vectorized[idx]
+
+        # 4. Daily snapshot: every order of the same day and stream shares the cutoff of the daily table
+        assert np.all(vectorized[same_day] == vectorized[idx])
+        assert table_lookup.loc[key] == vectorized[idx]
+
+        # 5. Flag decision is exactly score > cutoff
+        assert (row[score_col] > vectorized[idx]) == (row[score_col] > oracle)

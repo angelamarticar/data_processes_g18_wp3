@@ -150,8 +150,8 @@ All random seeds are fixed (`seed=42`). Your reproduced JSON files in `outputs/`
 | **Phase 3 — Model Winner (H2)** | `Logistic_Regression` Val / Untouched OOT Test AUC | `0.7478` / `0.7103` (Platt ECE `0.01016`, Top-10% Refund `R$` `36.9%`) |
 | **Phase 3 — Challenger & Heuristic** | `LightGBM` / `Heuristic_Distance` OOT Test AUC | `0.6535` / `0.4006` (collapses when SP promises cut to `10.1d`) |
 | **Phase 3 — 10-Mo Rolling CV** | Monthly-retrained `Logistic_Regression` Avg AUC | `0.683 ± 0.061` (Avg Top-10% Refund `R$` `32.7%`) |
-| **Phase 4 — Policy D (`P × Freight`, Top-10%)** | 10-Mo Cycle Net Cash after AWS (`150k` orders/mo) | **`R$ 26,129/mo`** (`95% CI: R$ 22,162 – R$ 30,071/mo`), `39.7%` Refund `R$` |
-| **Phase 4 — Reputation & Break-Even** | Avoided 1–2★ reviews/mo / Break-even conv. drop | `~664` reviews/mo / `6.5%` conversion drop (`8/10` months profitable) |
+| **Phase 4 — Policy D (`P × Freight`, daily trailing p90)** | 10-Mo Cycle Net Cash after AWS (`150k` orders/mo) | **`R$ 28,771/mo`** (`95% CI: R$ 24,498 – R$ 32,938/mo`), `45.2%` Refund `R$` |
+| **Phase 4 — Reputation & Break-Even** | Avoided 1–2★ reviews/mo / Break-even conv. drop | `~811` reviews/mo / `6.04%` conversion drop (best policy in `8/10` months) |
 | **Phase 5 — Explainability & Drift** | LR vs LightGBM 12-signal Spearman / First PSI alert | `ρ = 0.678` (`p = 0.015`), #1 Promise Slack (`22.6%`) / **June 2018** (`PSI = 0.27 > 0.20`) |
 
 *(Serving latency benchmarks in `phase3_model_comparison.json` naturally vary slightly by CPU hardware, typically `< 0.05 ms` p95 for Logistic Regression and `< 1 ms` for LightGBM against the `150 ms` checkout SLA.)*
@@ -171,7 +171,7 @@ uv run python scripts/06_scalability_benchmark.py --quick   # smoke run (~4 min)
 Outputs: `outputs/phase6_scalability_benchmark.json` (with machine metadata) and `figures/fig_p6_scalability.png`.
 
 - **Training:** times the PIT feature build on 10–100% of the real orders, and Logistic Regression / LightGBM fits from 10k rows up to 1.8M (one year at the WP2 volume of 150k orders/month; rows beyond the real 96k are resampled with replacement). A size is skipped, and recorded as skipped, if its memory estimate exceeds 80% of the free RAM.
-- **Serving:** starts a local FastAPI + uvicorn scoring service (`src/olist_wp3/scalability/serving.py`) with the OOT test orders held in memory in place of Redis, and sends 1–64 concurrent keep-alive clients (spread over up to 4 client processes) with 1 and 4 workers. `/score` is the fast dot-product path; `/score_sklearn` runs `Pipeline.predict_proba` on a one-row DataFrame. Both return the same Platt-calibrated probability (checked to `< 1e-16`).
+- **Serving:** starts a local FastAPI + uvicorn scoring service (`src/olist_wp3/scalability/serving.py`) with the OOT test orders held in memory in place of Redis, and sends 1–64 concurrent keep-alive clients (spread over up to 4 client processes) with 1 and 4 workers. `/score/{order_id}` (shown as `/score` below) is the fast dot-product path; `/score_sklearn/{order_id}` runs `Pipeline.predict_proba` on a one-row DataFrame. Both return the same Platt-calibrated probability (checked to `< 1e-16`).
 
 Estimates from one local run on a 4-core / 8-thread AMD laptop with 15 GB RAM (only ~2.2 GB free during the run), Windows 11, Python 3.12:
 
@@ -187,6 +187,24 @@ Estimates from one local run on a 4-core / 8-thread AMD laptop with 15 GB RAM (o
 | `/score_sklearn`, 4 workers | up to `147 req/s`; p95 above the SLA from 8 clients (`196 ms`), `727 ms` at 64 |
 
 Against the WP2 design load (0.4 scoring requests/s on average, bursts of up to 45 req/s at the Black Friday peak), one local worker on the fast path served ~1,200 req/s, and its single-client p95 (1.4 ms) fits the 10 ms inference budget of the WP2 latency breakdown; the sklearn path (19 ms) does not. Extrapolated monthly retraining on one year of orders (~18 min feature build + ~2 min fit) fits the nightly batch. These are local estimates: client and server share the same cores, and there is no network, load balancer or Redis in the path, so they do not replace the production p95 measured in shadow mode.
+
+### 9. WP4 Prototype: Checkout API, Operations & Monitoring
+
+[`src/olist_wp3/exploitation/`](src/olist_wp3/exploitation/README.md) replays the OOT test (Jun–Aug 2018) through the checkout decision engine (Phase 4 Policy D, daily trailing p90 cutoff, Playbook B fallback) into Gold tables in Parquet + DuckDB, and serves them through:
+- `POST /score`, documented in Swagger at `http://127.0.0.1:8000/docs`;
+- a Streamlit app with Operations, Seller and Monitoring views.
+
+The build stops unless it reproduces Phase 4 exactly: `10.58%` flagged, `44.69%` refund capture, `R$ -5,844/mo`. A/B groups, the Playbook A effect and Operations overrides are simulated and marked as such.
+
+```bash
+uv sync --group bench --group wp4 --group dev
+uv run python scripts/07_build_wp4_replay.py                 # Gold tables + reconciliation (~70 s)
+uv run uvicorn olist_wp3.scalability.serving:app             # API -> http://127.0.0.1:8000/docs
+uv run streamlit run src/olist_wp3/exploitation/ui/app.py    # UI  -> http://localhost:8501
+uv run python scripts/08_wp4_screenshots.py                  # PNGs -> outputs/wp4_screenshots/
+```
+
+See the [prototype README](src/olist_wp3/exploitation/README.md) for the tables, the views and what is simulated.
 
 ---
 
@@ -223,11 +241,17 @@ data_processes_g18_wp3/
 │       ├── explainability/                  # Phase 5: 12-signal grouped SHAP, TP/TN/FN waterfalls, cold-start & PSI
 │       │   ├── shap_analysis.py
 │       │   └── plots.py
-│       └── scalability/                     # Optional: training-volume timing, FastAPI scoring service, load generator
-│           ├── training.py
-│           ├── serving.py
-│           ├── load.py
-│           └── plots.py
+│       ├── scalability/                     # Optional: training-volume timing, FastAPI scoring service, load generator
+│       │   ├── training.py
+│       │   ├── serving.py                   # Also mounts the WP4 POST /score router
+│       │   ├── load.py
+│       │   └── plots.py
+│       └── exploitation/                    # WP4 prototype: OOT replay, Gold tables, POST /score, Streamlit UI (README inside)
+│           ├── data/                        # Sources, Gold builders, KPI SQL, DuckDB repository
+│           ├── logic/                       # Policy, decision engine, reasons, dispatch, simulation, monitoring
+│           ├── api.py
+│           ├── replay.py
+│           └── ui/
 ├── scripts/                                 # Thin phase CLI runners (+ optional 06 scalability benchmark)
 │   ├── 01_build_gold_pit_dataset.py
 │   ├── 02_validate_hypotheses.py
@@ -235,9 +259,12 @@ data_processes_g18_wp3/
 │   ├── 04_business_threshold.py
 │   ├── 05_explainability_errors.py
 │   ├── 06_scalability_benchmark.py         # Optional (uv sync --group bench)
+│   ├── 07_build_wp4_replay.py               # WP4 replay + Gold tables (uv sync --group wp4)
+│   ├── 08_wp4_screenshots.py                # WP4 view screenshots (Playwright + Chrome)
 │   └── build_executive_notebook.py
 ├── tests/
-│   └── test_pit_and_quality.py              # Automated WP2 quality gates & brute-force PIT oracle tests
+│   ├── test_pit_and_quality.py              # Automated WP2 quality gates & brute-force PIT oracle tests
+│   └── test_wp4.py                          # /score vs replay, fallback, SHAP, simulation, reconciliation
 ├── notebooks/
 │   └── WP3_Olist_Late_Delivery.ipynb        # Self-contained executive walkthrough notebook
 └── data/

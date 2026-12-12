@@ -77,8 +77,8 @@ def run_phase3() -> dict:
         ev["ym"] = ym
         static_monthly.append(ev)
 
-    roll_late, roll_df_late = run_monthly_rolling_cv(gold, "is_late", art_late["latencies"]["LightGBM"].get("best_iteration", 200))
-    roll_ref, roll_df_ref = run_monthly_rolling_cv(gold, "is_refund_eligible", art_ref["latencies"]["LightGBM"].get("best_iteration", 200))
+    roll_late, roll_df_late, roll_seed_late = run_monthly_rolling_cv(gold, "is_late", art_late["latencies"]["LightGBM"].get("best_iteration", 200))
+    roll_ref, roll_df_ref, _ = run_monthly_rolling_cv(gold, "is_refund_eligible", art_ref["latencies"]["LightGBM"].get("best_iteration", 200))
 
     # Persist outputs & winning model artifacts
     pd.concat([
@@ -90,6 +90,8 @@ def run_phase3() -> dict:
         roll_df_ref[["order_id", "rolling_lr_prob", "rolling_lgb_prob"]].rename(columns={"rolling_lr_prob": "rolling_lr_prob_refund", "rolling_lgb_prob": "rolling_lgb_prob_refund"}),
         on="order_id", how="left",
     ).to_parquet(OUT_DIR / "rolling_cv_predictions.parquet", index=False)
+    # Seed scores (previous 30 days re-scored with each month's is_late model) for trailing p90 cutoffs
+    roll_seed_late.to_parquet(OUT_DIR / "rolling_cv_seed_scores.parquet", index=False)
 
     joblib.dump({
         "winner_late_name": winner_late,

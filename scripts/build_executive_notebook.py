@@ -111,7 +111,7 @@ def build_notebook() -> None:
             "        'BreakEven_ConvDrop_%': v['breakeven_conv_drop_pct'],\n"
             "    })\n"
             "display(pd.DataFrame(pol_rows))\n"
-            "b = p4['bootstrap_95ci_10m_cycle']['policy_d_top10_ev_freight']['prod_net_after_aws_brl_mo']\n"
+            "b = p4['bootstrap_95ci_10m_cycle']['policy_d_trailing_p90_ev_freight']['prod_net_after_aws_brl_mo']\n"
             "print(f\"Policy D 1,000x Bootstrap 95% CI: R$ {b['mean']:,.0f}/mo [R$ {b['ci95_low']:,.0f}, R$ {b['ci95_high']:,.0f}]\")\n"
             "for fn in ['fig_p4_threshold_and_policies.png', 'fig_p4_sensitivity_and_roi.png']:\n"
             "    display(Image(filename=str(FIG / fn), width=920))"

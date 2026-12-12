@@ -1,25 +1,34 @@
-"""Minimal local scoring service for the concurrency simulation (not the production service: production
-runs on ECS Fargate with an ElastiCache/Redis feature store, as designed in WP2).
+"""Local scoring service: WP3 concurrency benchmark plus the WP4 checkout decision endpoint.
 
-Run with:  uvicorn olist_wp3.scalability.serving:app --workers 1
+Not the production service: production runs on ECS Fargate with an ElastiCache/Redis feature store,
+as designed in WP2.
+
+Run with:  uvicorn olist_wp3.scalability.serving:app --workers 1      (Swagger UI at /docs)
 
 Out-of-time test orders are loaded once into memory and stand in for the WP2 Redis feature store.
-Two endpoints score the same order with the same model:
-  * /score/{order_id}          fast path: pre-encoded vector, dot product + sigmoid + Platt.
-  * /score_sklearn/{order_id}  slow path: sklearn Pipeline.predict_proba on a one-row DataFrame.
-Both return P(late) after Platt calibration and the Policy D ranking key P(late) x freight.
+  * POST /score                     WP4 decision: risk, Playbook, adjusted promise, top reasons
+                                    (needs scripts/07_build_wp4_replay.py).
+  * POST /score/{order_id}          benchmark fast path: pre-encoded vector, dot product + sigmoid + Platt.
+  * POST /score_sklearn/{order_id}  benchmark slow path: sklearn Pipeline.predict_proba on a one-row DataFrame.
+The benchmark endpoints return P(late) after Platt calibration and the Policy D ranking key P(late) x freight.
 """
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 import joblib
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import RedirectResponse
 
 from olist_wp3.config import ALL_CHECKOUT_FEATURES, GOLD_PATH, OUT_DIR, TEST_START
+from olist_wp3.exploitation.api import router as wp4_router
+from olist_wp3.exploitation.logging_utils import configure_logging
+
+logger = logging.getLogger(__name__)
 
 EPS = 1e-6
 
@@ -73,21 +82,54 @@ _service: ScoringService | None = None
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app_: FastAPI):
     global _service
+    configure_logging()
     _service = ScoringService()
+    from olist_wp3.exploitation.data.store import load_engine
+
+    try:
+        app_.state.decision_engine = load_engine(_service)
+        logger.info("WP4 decision engine ready: %d orders, %d daily cutoffs. Swagger UI at /docs",
+                    len(_service.order_ids), len(app_.state.decision_engine.cutoffs))
+    except FileNotFoundError as err:
+        app_.state.decision_engine = None
+        logger.warning("POST /score disabled: %s", err)
     yield
 
 
-app = FastAPI(title="Olist late-delivery scoring (benchmark)", lifespan=lifespan)
+API_DESCRIPTION = """
+Checkout late-delivery risk service for Olist (Team 18). **POST /score** is the WP4 decision endpoint:
+it returns the calibrated risk, the Playbook (A/B) under Phase 4 Policy D with the daily trailing cutoff,
+the adjusted promise date and the top-3 reasons. The other endpoints belong to the WP3 concurrency benchmark.
+Local prototype: the Jun–Aug 2018 test orders stand in for the Redis feature store.
+"""
+
+app = FastAPI(
+    title="Olist checkout late-delivery scoring",
+    version="wp4-prototype",
+    description=API_DESCRIPTION,
+    lifespan=lifespan,
+    openapi_tags=[
+        {"name": "Checkout decision (WP4)", "description": "Risk, Playbook, adjusted promise and reasons."},
+        {"name": "WP3 benchmark", "description": "Concurrency benchmark endpoints (scripts/06)."},
+    ],
+)
+
+app.include_router(wp4_router)
 
 
-@app.get("/health")
+@app.get("/", include_in_schema=False)
+async def root() -> RedirectResponse:
+    return RedirectResponse(url="/docs")
+
+
+@app.get("/health", tags=["WP3 benchmark"])
 async def health() -> dict:
     return {"status": "ok", "orders": len(_service.order_ids) if _service else 0}
 
 
-@app.post("/score/{order_id}")
+@app.post("/score/{order_id}", tags=["WP3 benchmark"])
 async def score(order_id: str) -> dict:
     # CPU work of a few microseconds: run inline on the event loop.
     try:
@@ -96,7 +138,7 @@ async def score(order_id: str) -> dict:
         raise HTTPException(status_code=404, detail="unknown order_id")
 
 
-@app.post("/score_sklearn/{order_id}")
+@app.post("/score_sklearn/{order_id}", tags=["WP3 benchmark"])
 def score_sklearn(order_id: str) -> dict:
     # Blocking work of several ms: a sync handler runs in FastAPI's thread pool, off the event loop.
     try:
