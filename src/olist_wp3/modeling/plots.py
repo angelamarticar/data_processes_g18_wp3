@@ -78,7 +78,11 @@ def make_modeling_figures(
     ax2.set_xticklabels(names_lbl, fontsize=8.4)
     ax2.set_ylim(0, max(cap_ref) + 14)
     ax2.set_ylabel("Share Captured in Top 10% Risk Tier (%)")
-    ax2.set_title("B. Top-10% Capture on Untouched OOT Test\n(Logistic Regression Captures 36.9% of Refund R$)")
+    win_ref_cap = results["target_is_late"]["test_metrics"][winner_name]["top10_refund_brl_capture_pct"]
+    ax2.set_title(
+        f"B. Top-10% Capture on Untouched OOT Test\n"
+        f"({winner_name.replace('_', ' ')} Captures {win_ref_cap:.1f}% of Refund R$)"
+    )
     clean_axes(ax2, "y")
     ax2.legend(loc="upper right", frameon=True, facecolor="white", edgecolor=GRID_COL, fontsize=7.3)
 

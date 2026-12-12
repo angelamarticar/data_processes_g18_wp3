@@ -26,6 +26,7 @@ def make_explainability_figures(
     subgroups: dict,
     cases: dict,
     psi_df: pd.DataFrame,
+    overall_oot_auc: float,
 ) -> None:
     """Render 2 executive explainability & drift figures for Slides 8 & 9."""
     apply_style()
@@ -66,7 +67,7 @@ def make_explainability_figures(
     ]
     x_s = np.arange(len(sg_items))
     bars_s = ax2.bar(x_s, [i[1] for i in sg_items], width=0.58, color=[BLUE, TEAL, BLUE, TEAL, AMBER])
-    ax2.axhline(0.7069, color=NAVY, ls="--", lw=1.3, label="Overall OOT Test AUC (0.707)")
+    ax2.axhline(overall_oot_auc, color=NAVY, ls="--", lw=1.3, label=f"Overall OOT Test AUC ({overall_oot_auc:.3f})")
     for b, item in zip(bars_s, sg_items):
         ax2.text(b.get_x() + b.get_width() / 2, item[1] + 0.012, f"{item[1]:.3f}", ha="center", va="bottom", fontsize=8.5, fontweight="bold", color=NAVY)
         ax2.text(b.get_x() + b.get_width() / 2, 0.525, f"Ref R$\n{item[2]:.0f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="white")

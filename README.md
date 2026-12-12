@@ -7,30 +7,22 @@ Andrea López Cerro, Ángela Martínez Carrasco, Mario Fernández Fernández, Pa
 
 ## Overview
 
-This repository contains the modular, end-to-end reproducible Data Science pipeline for **Work Package 3 (WP3)** of the *Data Processes* course project.
+This repository contains the end-to-end reproducible Data Science pipeline for **Work Package 3 (WP3)** of the *Data Processes* course project.
 
 At checkout, the system estimates the probability that an Olist marketplace order will arrive after its promised delivery date (within a `< 150 ms` production SLA) so Operations can route the highest-risk orders into **Playbook A** (a dynamic 3–5 day promise buffer, 24h seller dispatch alert, and proactive buyer communication) to protect cash freight refunds (`> 3 days late`, `R$ 120.9k` baseline) and marketplace ratings (`4.29★` on-time vs. `2.27★` late).
 
-Only source code, tests, dependency lockfiles, and the walkthrough notebook are versioned in Git. Raw Kaggle datasets, intermediate Parquet tables, serialized models, JSON reports, and 300 DPI figures are regenerated deterministically on your machine by following the steps below.
+Only source code, tests, dependency lockfiles, and the walkthrough notebook are versioned in Git. Raw Kaggle datasets, intermediate Parquet tables, serialized models, JSON reports, and figures are regenerated deterministically on your machine by following the steps below.
 
 ---
 
-## Full Reproduction Guide (From Scratch)
+## Reproduction Guide
 
 ### 1. Prerequisites
 
-Install **Git** and **[uv](https://docs.astral.sh/uv/)** (fast Python package & environment manager). You do **not** need to install Python 3.12 manually — `uv sync` downloads the pinned Python 3.12 runtime and exact locked dependencies from `uv.lock` automatically.
-
-- **Windows (PowerShell):**
-  ```powershell
-  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-  ```
-- **macOS / Linux:**
-  ```bash
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  ```
+Install **[Git](https://git-scm.com/install/)** and **[uv](https://docs.astral.sh/uv/)**. You do **not** need to install Python 3.12 manually — `uv sync` downloads the pinned Python 3.12 runtime and exact locked dependencies from `uv.lock` automatically.
 
 Verify `uv` is available:
+
 ```bash
 uv --version
 ```
@@ -67,8 +59,6 @@ data_processes_g18_wp3/
         └── product_category_name_translation.csv
 ```
 
-> **Tip:** Alternatively, you may place Kaggle's unopened `archive.zip` directly inside `data/raw/` without unzipping — `src/olist_wp3/data/loader.py` detects and reads it automatically if the unpacked CSVs are not found.
-
 ---
 
 ### 4. Install Exact Locked Dependencies
@@ -83,15 +73,16 @@ This creates an isolated `.venv/` with Python 3.12, installs the exact dependenc
 
 ---
 
-### 5. Re-run the Complete Pipeline (Phases 1 to 5 + Notebook)
+### 5. Re-run the end-to-end Pipeline
 
-Run a single command to rebuild every dataset, hypothesis test, model benchmark, business simulation, SHAP explanation, 300 DPI figure, and the walkthrough notebook:
+Run a single command to rebuild every dataset, hypothesis test, model benchmark, business simulation, SHAP explanation, figures, and the walkthrough notebook:
 
 ```bash
 uv run python run_pipeline.py
 ```
 
 - **Typical runtime:** ~5–8 minutes on a standard laptop CPU (most time is spent in Phase 3 training 5 candidate models + 10-month rolling CV + latency benchmarks).
+
 - **Run specific phases only** (optional):
   ```bash
   uv run python run_pipeline.py --phases 1 2
@@ -111,14 +102,14 @@ uv run python run_pipeline.py
 
 ### 6. Run Automated Data Quality & Anti-Leakage Tests
 
-After Phase 1 has generated `data/gold_orders_pit.parquet`, verify all WP2 data quality gates and the brute-force point-in-time anti-leakage oracle:
+Once Phase 1 creates `data/gold_orders_pit.parquet`, run the tests to check WP2 data quality and confirm there is no temporal leakage:
 
 ```bash
 uv run pytest -v
 ```
 
 Expected result: **`5 passed`**:
-1. `test_population_and_wp1_wp2_targets` — Reconciles exact WP1/WP2 counts (`96,470` delivered + `2,971` quarantined = `99,441`, `6,534` late, `4,664` refund-eligible totaling `R$ 120,869.13`).
+1. `test_population_and_wp1_wp2_targets` — Reconciles exact WP1/WP2 counts (`96470` delivered + `2971` quarantined = `99441`, `6534` late, `4664` refund-eligible totaling `R$ 120869.13`).
 2. `test_wp2_silver_quality_gates` — Verifies physical/spatial invariants and zero `NaN`/`inf` values across all 81 checkout features.
 3. `test_strict_checkout_feature_boundary` — Enforces zero overlap between checkout features and all 17 forbidden post-checkout columns (`order_approved_at`, `shipping_limit_date`, deliveries, reviews, targets).
 4. `test_signal_groups_partition_features` — Ensures the 12 SHAP signal groups cover every checkout feature exactly once.
@@ -130,10 +121,10 @@ Expected result: **`5 passed`**:
 
 Once `run_pipeline.py` finishes, the following folders are populated automatically:
 
-- `data/` — `gold_orders_pit.parquet` (`96,470 × 136`) and `silver_orders_unlabelled.parquet` (`2,971` quarantined orders).
+- `data/` — `gold_orders_pit.parquet` (`96470 × 136`) and `silver_orders_unlabelled.parquet` (`2971` quarantined orders).
 - `outputs/` — `phase1_gold_audit.json` through `phase5_explainability_and_mlops.json`, `monthly_regime_summary.csv`, `h1_nlp_audit_samples.csv`, out-of-sample prediction Parquet files, and `best_model_artifacts.joblib`.
-- `figures/` — 10 publication-ready 300 DPI PNG figures used in `TEAM-WP3.pdf`.
-- `notebooks/WP3_Olist_Late_Delivery.ipynb` — Interactive walkthrough notebook (launch with `uv run jupyter lab` or open in VS Code).
+- `figures/` — 10 publication-ready PNG figures.
+- `notebooks/WP3_Olist_Late_Delivery.ipynb` — Interactive walkthrough notebook.
 
 #### Reference Benchmarks (Verify Your Reproduction)
 

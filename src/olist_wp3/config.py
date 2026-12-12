@@ -10,12 +10,6 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
 RAW_DATA_DIR = DATA_DIR / "raw"
-FALLBACK_ZIP_CANDIDATES: tuple[Path, ...] = (
-    RAW_DATA_DIR / "archive.zip",
-    RAW_DATA_DIR / "data.zip",
-    DATA_DIR / "data.zip",
-    PROJECT_ROOT / "data.zip",
-)
 GOLD_PATH = DATA_DIR / "gold_orders_pit.parquet"
 UNLABELLED_PATH = DATA_DIR / "silver_orders_unlabelled.parquet"
 OUT_DIR = PROJECT_ROOT / "outputs"

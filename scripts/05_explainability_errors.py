@@ -7,6 +7,7 @@ import warnings
 
 import joblib
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 from olist_wp3.config import FIG_DIR, GOLD_PATH, OUT_DIR, ensure_utf8_stdout
 from olist_wp3.explainability import (
@@ -63,7 +64,11 @@ def main() -> None:
 
     print("[5/5] Computing monthly PSI drift signals & rendering polished figures ...")
     psi_rows = compute_monthly_psi(gold, train_df, roll, lr_model, all_feats)
-    make_explainability_figures(signal_rows, spearman_sig, subgroups, cases, pd.DataFrame(psi_rows))
+    overall_oot_auc = float(roc_auc_score(oot_df["is_late"].to_numpy(dtype=int), oot_df["pred_prob_platt"].to_numpy()))
+    p3 = json.loads((OUT_DIR / "phase3_model_comparison.json").read_text(encoding="utf-8"))
+    lr_p95 = float(p3["target_is_late"]["latencies_ms"]["Logistic_Regression"]["p95_ms"])
+    lgb_p95 = float(p3["target_is_late"]["latencies_ms"]["LightGBM"]["p95_ms"])
+    make_explainability_figures(signal_rows, spearman_sig, subgroups, cases, pd.DataFrame(psi_rows), overall_oot_auc)
 
     summary = {
         "global_explainability": {
@@ -79,10 +84,10 @@ def main() -> None:
         "recommendation": {
             "verdict": "DEPLOY (PHASED SHADOW -> CONTROLLED A/B PILOT -> PRODUCTION)",
             "conditions": [
-                "Deploy Regularized Logistic Regression (0.006 ms p95) using Expected-Value ranking (P(late) x freight_value) within a rolling 10% Playbook A capacity cap.",
+                f"Deploy Regularized Logistic Regression ({lr_p95:.3f} ms p95) using Expected-Value ranking (P(late) x freight_value) within a rolling 10% Playbook A capacity cap.",
                 "Run 2-week Shadow Mode verifying Redis parity (<1% fallback) followed by a 4-week randomized A/B pilot in WP4 to measure true checkout conversion elasticity (H4) and Playbook A resolution rate (alpha).",
                 "Enforce monthly mature-label retraining plus WP2's automated PSI > 0.20 drift alert to pause/recalibrate automatically during promise-policy changes (like June-August 2018) or carrier shocks.",
-                "Re-evaluate LightGBM challenger (0.087 ms p95) once WP2 non-linear external feeds (Correios SRO carrier ID, INMET weather alerts, live OSRM routing) enter production.",
+                f"Re-evaluate LightGBM challenger ({lgb_p95:.3f} ms p95) once WP2 non-linear external feeds (Correios SRO carrier ID, INMET weather alerts, live OSRM routing) enter production.",
             ],
         },
     }
